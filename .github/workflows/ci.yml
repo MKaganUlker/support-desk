@@ -1,0 +1,77 @@
+name: ci
+
+on:
+  push:
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: desk
+          POSTGRES_DB: desk
+          POSTGRES_HOST_AUTH_METHOD: trust # throwaway database, reachable only inside this job
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U desk" --health-interval 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://desk@localhost/desk
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+
+  e2e:
+    # The Docker Compose stack from the README, used by two people in a real browser.
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Start the stack
+        run: |
+          echo "DB_PASSWORD=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+          echo "SECURE_COOKIE=false" >> "$GITHUB_ENV"
+      - run: docker compose up -d --build
+      - run: curl -fs --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/health
+      - name: Create a staff account
+        run: |
+          password=$(docker compose exec -T app python -m app.staff sam@desk.example.com Sam | sed 's/^Password: //')
+          echo "::add-mask::$password"
+          echo "STAFF_EMAIL=sam@desk.example.com" >> "$GITHUB_ENV"
+          echo "STAFF_PASSWORD=$password" >> "$GITHUB_ENV"
+      - run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium && npm run e2e
+        working-directory: frontend
+      - if: failure()
+        run: docker compose logs
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traces
+          path: frontend/test-results/

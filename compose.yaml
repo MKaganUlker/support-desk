@@ -1,0 +1,36 @@
+# DB_PASSWORD must be set, for example: export DB_PASSWORD=$(openssl rand -hex 16)
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: desk
+      POSTGRES_DB: desk
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD first}
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "desk", "-d", "desk"]
+      interval: 3s
+      retries: 20
+
+  migrate:
+    build: .
+    command: alembic upgrade head
+    environment: &env
+      DATABASE_URL: postgresql+psycopg://desk:${DB_PASSWORD}@db/desk
+      SECURE_COOKIE: ${SECURE_COOKIE:-true}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    build: .
+    environment: *env
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  data:
